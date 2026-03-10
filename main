@@ -1,0 +1,151 @@
+import requests
+import time
+import random
+import datetime
+import os
+import sys
+
+# -------------------------- 核心配置项（需修改接口） --------------------------
+API_URL = "https://ztwen.jussyun.com/cyy_gatewayapi/show/pub/v3/show/693153534996310001259a9f/sessions_dynamic_data?lang=en"
+TARGET_SESSION_ID = ["6931535304da960001256187"]  # 你的目标场次ID
+CHECK_INTERVAL = 1  # 检测间隔（秒），防风控建议5秒
+LOGIN_COOKIE = ""  # 可选：登录后复制的Cookie，格式"key1=val1; key2=val2"
+LOG_FILE = "ticket_log.txt"  # 历史记录保存文件
+# ------------------------------------------------------------------------------------------
+
+# 禁用SSL警告
+requests.packages.urllib3.disable_warnings(requests.packages.urllib3.exceptions.InsecureRequestWarning)
+
+# 用户代理池
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Edge/124.0.0.0 Safari/537.36"
+]
+
+def get_current_time():
+    """获取格式化时间戳"""
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+def write_log(content):
+    """写入历史记录到文件"""
+    log_content = f"[{get_current_time()}] {content}\n"
+    # 追加写入文件
+    with open(LOG_FILE, "a+", encoding="utf-8") as f:
+        f.write(log_content)
+    # 控制台打印（带颜色）
+    print(log_content.strip())
+
+def play_beep():
+    """系统蜂鸣音提醒（无需音频文件）"""
+    for _ in range(10):
+        sys.stdout.write("\a")  # 蜂鸣符
+        sys.stdout.flush()
+        time.sleep(0.3)
+
+def check_ticket():
+    """单次票务检测"""
+    headers = {
+        "User-Agent": random.choice(USER_AGENTS),
+        "Referer": "https://ztwen.jussyun.com/pc",
+        "Origin": "https://ztwen.jussyun.com",
+        "Accept": "application/json, text/plain, */*"
+    }
+    if LOGIN_COOKIE.strip():
+        headers["Cookie"] = LOGIN_COOKIE
+
+    try:
+        # 发送请求
+        response = requests.get(
+            API_URL,
+            headers=headers,
+            timeout=20,
+            verify=False,
+            allow_redirects=True
+        )
+
+        if response.status_code == 200:
+            data = response.json()
+            sessions = data.get("data", {}).get("sessionVOs", [])
+            
+            if not sessions:
+                write_log(f"【接口异常】无场次数据返回 | 状态码：{response.status_code}")
+                return False, "无场次数据"
+
+            # 遍历检测目标场次
+            for session in sessions:
+                session_id = session.get("bizShowSessionId", "")
+                if session_id in TARGET_SESSION_ID:
+                    status = session.get("sessionStatus", "UNKNOWN")
+                    sold_out = session.get("hasSessionSoldOut", True)
+                    
+                    # 有票判定
+                    if status != "LACK_OF_TICKET" and not sold_out:
+                        msg = f"【有票提醒】目标场次ID：{session_id} | 状态：{status} | 售罄：{sold_out}"
+                        write_log(f"\033[32;1m{msg}\033[0m")  # 绿色高亮
+                        return True, msg
+                    else:
+                        msg = f"【当前无票】目标场次ID：{session_id} | 状态：{status} | 售罄：{sold_out}"
+                        write_log(msg)
+                        return False, msg
+            
+            # 未匹配到目标场次
+            write_log(f"【匹配失败】未找到目标场次ID：{TARGET_SESSION_ID} | 接口返回场次：{[s.get('bizShowSessionId') for s in sessions]}")
+            return False, "未匹配到目标场次"
+        else:
+            write_log(f"【接口错误】状态码：{response.status_code} | 响应内容：{response.text[:200]}")
+            return False, f"接口错误-{response.status_code}"
+
+    except requests.exceptions.Timeout:
+        write_log(f"【检测超时】网络请求超时（20秒）")
+        return False, "超时"
+    except requests.exceptions.ConnectionError:
+        write_log(f"【网络异常】连接失败，请检查网络")
+        return False, "网络异常"
+    except Exception as e:
+        write_log(f"【未知异常】{str(e)[:100]}")
+        return False, f"异常-{str(e)[:50]}"
+
+def main():
+    """主程序入口"""
+    # 初始化日志
+    write_log("="*50)
+    write_log("票务监控程序启动")
+    write_log(f"监控接口：{API_URL}")
+    write_log(f"目标场次：{TARGET_SESSION_ID}")
+    write_log(f"检测间隔：{CHECK_INTERVAL}秒")
+    write_log("="*50)
+
+    check_count = 0
+    has_ticket = False
+
+    # 循环检测
+    while not has_ticket:
+        check_count += 1
+        write_log(f"\n第 {check_count} 次检测 ------------------------")
+        
+        # 执行检测
+        has_ticket, msg = check_ticket()
+        
+        # 检测到有票的处理
+        if has_ticket:
+            write_log("\033[31;1m=============================================\033[0m")
+            write_log("\033[31;1m★★★ 检测到有票！立即前往购票！★★★\033[0m")
+            write_log("\033[31;1m=============================================\033[0m")
+            play_beep()  # 蜂鸣提醒
+            break
+        
+        # 等待下一次检测（加随机偏移）
+        wait_time = CHECK_INTERVAL + random.uniform(0, 1)
+        write_log(f"等待 {wait_time:.1f} 秒后进行下一次检测...")
+        time.sleep(wait_time)
+
+    # 程序结束
+    write_log("\n程序结束（检测到有票/手动终止）")
+    input("按回车键退出...")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        write_log("用户手动终止程序")
+        input("按回车键退出...")
